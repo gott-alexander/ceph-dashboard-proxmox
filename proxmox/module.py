@@ -345,6 +345,7 @@ class ProxmoxOrchestrator(MgrModule, orchestrator.Orchestrator):
             'upgrade_status': True,
             'upgrade_ls': True,
             'get_security_config': True,
+            'node_proxy_fullreport': True,
 
             # bewusst nicht unterstützt
             'blink_device_light': False,
@@ -433,7 +434,6 @@ class ProxmoxOrchestrator(MgrModule, orchestrator.Orchestrator):
             'drain_host': False,
             'tuned_profile_add_settings': False,
             'run_cmd': False,
-            'node_proxy_fullreport': False,
             'hardware_shutdown': False,
             '_daemon_action_set_image': False,
             'check_host': False,
@@ -1263,8 +1263,75 @@ class ProxmoxOrchestrator(MgrModule, orchestrator.Orchestrator):
             'security_enabled': security_enabled,
             'mgmt_gw_enabled': mgmt_gw_enabled
         }
-    # --- STUBS (Verhindern Abstürze wegen fehlender abstrakter Methoden) ---
 
+    @orchestrator.handle_orch_error
+    def node_proxy_fullreport(
+        self,
+        hostname: Optional[str] = None
+    ) -> Dict[str, Any]:
+    
+        if not hostname:
+            raise orchestrator.OrchestratorError(
+                "hostname is required"
+            )
+    
+        facts = {}
+        try:
+            fact_list = self.get_facts(hostname)
+            if fact_list and len(fact_list):
+                facts = fact_list[0]
+        except Exception as e:
+            self.log.warning(
+                f'node_proxy_fullreport facts failed for {hostname}: {e}'
+            )
+    
+        inventory_data = []
+        try:
+            inv = self.get_inventory(
+                orchestrator.InventoryFilter(
+                    hosts=[hostname]
+                )
+            )
+    
+            for host in inv:
+                for dev in host.devices.devices:
+                    inventory_data.append({
+                        'path': dev.path,
+                        'available': dev.available,
+                        'device_id': getattr(dev, 'device_id', ''),
+                        'sys_api': getattr(dev, 'sys_api', {})
+                    })
+        except Exception as e:
+            self.log.warning(
+                f'node_proxy_fullreport inventory failed for {hostname}: {e}'
+            )
+    
+        daemon_data = []
+        try:
+            daemons = self.list_daemons(host=hostname)
+    
+            for d in daemons:
+                daemon_data.append({
+                    'daemon_type': d.daemon_type,
+                    'daemon_id': d.daemon_id,
+                    'status_desc': d.status_desc,
+                    'hostname': d.hostname,
+                    'version': d.version
+                })
+        except Exception as e:
+            self.log.warning(
+                f'node_proxy_fullreport daemons failed for {hostname}: {e}'
+            )
+    
+        return {
+            'hostname': hostname,
+            'facts': facts,
+            'inventory': inventory_data,
+            'daemons': daemon_data,
+            'ceph_version': self._get_ceph_version(hostname),
+            'proxmox_version': self.get_proxmox_version(hostname),
+        }
+    
     def add_host(self, host_spec): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def remove_host(self, host, force=False, offline=False): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def update_host_addr(self, host, addr): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
@@ -1352,7 +1419,6 @@ class ProxmoxOrchestrator(MgrModule, orchestrator.Orchestrator):
     def drain_host(self, hostname: str, force: bool = False, keep_conf_keyring: bool = False, zap_osd_devices: bool = False): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def tuned_profile_add_settings(self, profile_name: str, settings: dict): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def run_cmd(cmd_args: dict): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
-    def node_proxy_fullreport(self, hostname: Optional[str] = None): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def hardware_shutdown(self, hostname: str, force: Optional[bool] = False, yes_i_really_mean_it: bool = False): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def _daemon_action_set_image(self, action: str, image: Optional[str], daemon_type: str, daemon_id: str): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
     def check_host(self, host: str, addr: Optional[str] = None): raise orchestrator.OrchestratorError("Proxmox: Not supported or Use PVE GUI")
