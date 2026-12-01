@@ -89,7 +89,7 @@ jobs:
            Enthält das custom Proxmox Ceph MGR Modul.
           EOF
           
-          # Script (läuft als root, kein sudo nötig)
+          # Script (läuft als root)
           # VOR der Installation
           cat > ${BUILD_DIR}/DEBIAN/postinst <<'POSTINST'
           #!/bin/bash
@@ -98,21 +98,19 @@ jobs:
           # ==========================================
           # LICENSE AGREEMENT
           # ==========================================
-          if [ "$1" = "configure" ]; then
+          if [ "$1" = "configure" ] && [ -z "$2" ]; then
             LICENSE_FILE="/usr/share/doc/cephprox/LICENSE"
-            if [ -f "$LICENSE_FILE" ]; then
-              if [ "$DEBIAN_FRONTEND" != "noninteractive" ]; then
-                  echo "========================================================="
-                  cat "$LICENSE_FILE"
-                  echo "========================================================="
-                  read -p "Do you accept the license agreement? [y/N] " response
-                  if [ "$response" != "y" ] && [ "$response" != "Y" ]; then
-                      echo "License not accepted. Installation aborted."
-                      exit 1
-                  fi
-              else
-                  echo "Warning: Non-interactive mode detected. Assuming license acceptance."
-              fi
+            if [ -f "$LICENSE_FILE" ] && [ "$DEBIAN_FRONTEND" != "noninteractive" ] && [ -t 0 ]; then
+              echo "========================================================="
+              cat "$LICENSE_FILE"
+              echo "========================================================="
+              read -r -p "Do you accept the license agreement? [y/N] " response || response=""
+              case "$response" in
+                y|Y) ;;
+                *) echo "License not accepted. Installation aborted."; exit 1 ;;
+              esac
+            else
+              echo "Non-interactive installation: see $LICENSE_FILE"
             fi
           fi
           
@@ -134,7 +132,7 @@ jobs:
             if [ -f "$SMB_CTRL" ]; then
               mv "$SMB_CTRL" "${SMB_CTRL}.bak"
               systemctl daemon-reload
-              systemctl restart ceph-mgr*
+              systemctl restart 'ceph-mgr*'
             fi
             exit 0
           fi
@@ -163,12 +161,12 @@ jobs:
           prometheus_override="/etc/systemd/system/prometheus-alertmanager.service.d/override.conf"
           if [ ! -f "$prometheus_override" ]; then
             mkdir -p /etc/systemd/system/prometheus-alertmanager.service.d/
-            sudo tee /etc/systemd/system/prometheus-alertmanager.service.d/override.conf > /dev/null << 'EOFZWEI'
+            tee /etc/systemd/system/prometheus-alertmanager.service.d/override.conf > /dev/null << 'EOFZWEI'
           [Unit]
           Wants=network-online.target
           After=network-online.target
           EOFZWEI
-            sudo systemctl daemon-reload
+            systemctl daemon-reload
           fi
 
           FILE="/usr/share/ceph/mgr/orchestrator/module.py"
@@ -182,9 +180,9 @@ jobs:
           fi
           
           systemctl daemon-reload
-          systemctl reset-failed ceph-mgr*
+          systemctl reset-failed 'ceph-mgr*'
           systemctl restart prometheus
-          systemctl restart ceph-mgr*
+          systemctl restart 'ceph-mgr*'
           
           ceph mgr module enable dashboard || true
           ceph mgr module enable prometheus || true
@@ -199,6 +197,7 @@ jobs:
           cat > ${BUILD_DIR}/DEBIAN/prerm <<'PRERM'
           #!/bin/bash
           set -e
+          [ "$1" = "remove" ] || exit 0
           ceph orch set backend ''
           ceph dashboard set-prometheus-api-host ''
           ceph dashboard set-alertmanager-api-host ''
@@ -212,10 +211,17 @@ jobs:
           cat > ${BUILD_DIR}/DEBIAN/postrm <<'POSTRM'
           #!/bin/bash
           set -e
-
+          [ "$1" = "upgrade" ] && exit 0
+          
           if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
-              if [ -d "/usr/share/ceph/mgr/dashboard/frontend/dist" ]; then
-                  find "/usr/share/ceph/mgr/dashboard/frontend/dist" -type f -name "main.*.js" -exec sed -i 's/"tc_submenuitem","d-none","tc_submenuitem_block_nvme"/"tc_submenuitem","tc_submenuitem_block_nvme"/g' {} +
+              DIST="/usr/share/ceph/mgr/dashboard/frontend/dist"
+              if [ -d "$DIST" ]; then
+                  grep -rlF --include='*.js' 'd-none' "$DIST" | xargs -r sed -i \
+                    -e 's/"tc_submenuitem","d-none","tc_submenuitem_block_nvme"/"tc_submenuitem","tc_submenuitem_block_nvme"/g' \
+                    -e 's/"tc_submenuitem","d-none","tc_submenuitem_multiCluster_overview"/"tc_submenuitem","tc_submenuitem_multiCluster_overview"/g' \
+                    -e 's/"tc_submenuitem","d-none","tc_submenuitem_file_smb"/"tc_submenuitem","tc_submenuitem_file_smb"/g'
+                  grep -rlF --include='*.js' 'getConfig("proxmox")' "$DIST" | xargs -r sed -i \
+                    's/mgrModuleService\.getConfig("proxmox")/mgrModuleService.getConfig("cephadm")/g'
               fi
               
               SMB_CTRL="/usr/share/ceph/mgr/dashboard/controllers/smb.py"
@@ -228,8 +234,8 @@ jobs:
           fi
           
           systemctl daemon-reload
-          systemctl reset-failed ceph-mgr*
-          systemctl restart ceph-mgr*
+          systemctl reset-failed 'ceph-mgr*'
+          systemctl restart 'ceph-mgr*'
           POSTRM
 
           chmod +x ${BUILD_DIR}/DEBIAN/postrm
@@ -262,7 +268,6 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           VERSION: ${{ steps.vars.outputs.version }}
           FILENAME: ${{ env.PACKAGE_NAME }}_${{ steps.vars.outputs.version }}_all.deb
-          PAGES_URL: ${{ steps.vars.outputs.pages_url }}
         run: |
           # Da configure-pages in einem früheren Step lief, können wir die Base URL generisch zusammenbauen
           PAGES_URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
@@ -453,7 +458,7 @@ jobs:
           <p>Konfiguration des Proxmox-Zugangs für das Ceph Dashboard:</p>
           
           <pre><code>ceph config set mgr mgr/proxmox/pve_api_url 'https://&lt;PROXMOX URL&gt;/api2/json'
-          ceph config set mgr mgr/proxmox/pve_api_token_id 'root@pam!dashbord'
+          ceph config set mgr mgr/proxmox/pve_api_token_id 'root@pam!dashboard'
           ceph config set mgr mgr/proxmox/pve_api_token_secret '&lt;PROXMOX-API-SECRET&gt;'
           ceph config set mgr mgr/proxmox/pve_api_verify_ssl False
           ceph config set mgr mgr/proxmox/pve_api_timeout 30</code></pre>
